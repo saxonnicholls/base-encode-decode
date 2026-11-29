@@ -30,6 +30,7 @@
 #include "encode_decode_ml.hpp"
 #include "encode_decode_mmap.hpp"
 #include "encode_decode_object.hpp"
+#include "encode_decode_rlp.hpp"
 #include "encode_decode_simd_arm.hpp"
 #include "encode_decode_simd_intel.hpp"
 #include "encode_decode_stream.hpp"

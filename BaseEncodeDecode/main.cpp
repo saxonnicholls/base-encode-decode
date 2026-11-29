@@ -15,6 +15,7 @@
 #include "encode_decode_bitstring.hpp"
 #include "encode_decode_dna.hpp"
 #include "encode_decode_object.hpp"
+#include "encode_decode_rlp.hpp"
 #include "utils/stl_support.hpp"
 
 // The object-encryption tour is opt-in so the default demo stays dependency-free
@@ -243,6 +244,43 @@ void BitstringDemo() {
 }
 #endif
 
+// Function to demonstrate RLP, Ethereum's encoding of transactions
+void RlpDemo() {
+    using namespace snicholls;
+
+    // The Ethereum wiki's examples
+    std::cout << "  \"dog\"            -> " << EncodeBase16Binary(RlpEncodeString("dog")) << std::endl;
+    std::cout << "  [\"cat\", \"dog\"] -> " << EncodeBase16Binary(RlpEncodeList({RlpEncodeString("cat"), RlpEncodeString("dog")}))
+              << std::endl;
+    std::cout << "  1024             -> " << EncodeBase16Binary(RlpEncodeUint(1024)) << "   (0 -> "
+              << EncodeBase16Binary(RlpEncodeUint(0)) << ": zero is the empty string)" << std::endl;
+
+    // An unsigned EIP-1559 transfer, field by field: 1 ETH to 0x...dead on chain 1, nonce 7
+    Binary to(20, 0);
+    to[18] = 0xde;
+    to[19] = 0xad;
+    const Binary unsignedTx = RlpEncodeList({RlpEncodeUint(1),                      // chain id
+                                             RlpEncodeUint(7),                      // nonce
+                                             RlpEncodeUint(1000000000),             // max priority fee per gas
+                                             RlpEncodeUint(20000000000ULL),         // max fee per gas
+                                             RlpEncodeUint(21000),                  // gas limit
+                                             RlpEncodeString(std::span<const uint8_t>(to)),
+                                             RlpEncodeUint(1000000000000000000ULL), // value, in wei
+                                             RlpEncodeString(""),                   // data
+                                             RlpEncodeList({})});                   // access list
+    std::cout << "  unsigned transaction (" << unsignedTx.size() << " bytes): " << EncodeBase16Binary(unsignedTx) << std::endl;
+
+    // Decoding is strict: the same fields come back, and an encoding that is not the canonical one is refused
+    const RlpItem fields = RlpDecode(unsignedTx);
+    std::cout << "  decoded: " << fields.items.size() << " fields, nonce " << fields.items[1].AsUint() << ", gas " << fields.items[4].AsUint()
+              << ", value " << fields.items[6].AsUint() << " wei" << std::endl;
+    try {
+        (void)RlpDecode(Binary{0x81, 0x05}); // the byte 5 written with a prefix it must not have
+    } catch (const std::invalid_argument& e) {
+        std::cout << "  0x8105 refused: " << e.what() << std::endl;
+    }
+}
+
 // Function to demonstrate DNA/RNA packing
 void DnaDemo() {
     using namespace snicholls;
@@ -420,6 +458,9 @@ int main() {
 
     std::cout << "\nDNA/RNA Packing Demo:" << std::endl;
     DnaDemo();
+
+    std::cout << "\nRLP (Ethereum) Demo:" << std::endl;
+    RlpDemo();
 
     std::cout << "\nObject Serialization Demo:" << std::endl;
     ObjectDemo();

@@ -26,11 +26,11 @@ all: build/tests build/tests_scalar build/tests_basic_type_registry build/bench 
 build:
 	mkdir -p build
 
-build/tests: tests/test_main.cpp $(CPP_BASE64) $(HEADERS) | build
+build/tests: tests/test_main.cpp tests/rlp_vectors.inc $(CPP_BASE64) $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) tests/test_main.cpp $(CPP_BASE64) -o $@
 
 # Same suite with the SIMD drop-ins disabled: proves the scalar path alone
-build/tests_scalar: tests/test_main.cpp $(CPP_BASE64) $(HEADERS) | build
+build/tests_scalar: tests/test_main.cpp tests/rlp_vectors.inc $(CPP_BASE64) $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) -DSNICHOLLS_NO_SIMD $(INCLUDES) tests/test_main.cpp $(CPP_BASE64) -o $@
 
 # The codec-free registry on its own (fails to compile if it pulls in the encoder)

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "encode_decode_base_whatever.hpp"
+#include "encode_decode_rlp.hpp"
 #include "base64.h" // ReneNyffenegger/cpp-base64
 
 using namespace snicholls;
@@ -81,6 +82,41 @@ static void BenchScheme(const char* name, const Binary& data,
     PrintRow("parallel (auto)", data.size(), encP, decP, encS, decS);
 }
 
+// RLP on what it is used for: an EIP-1559 transfer's twelve fields, encoded and decoded a million times, and one
+// large byte string. Reported per operation, since a transaction is about 115 bytes.
+static void BenchRlp() {
+    const Binary to(20, 0xab), r(32, 0x5a), s(32, 0x3c);
+    const auto encodeTx = [&] {
+        return RlpEncodeList({RlpEncodeUint(1), RlpEncodeUint(7), RlpEncodeUint(1000000000), RlpEncodeUint(20000000000ULL), RlpEncodeUint(21000),
+                              RlpEncodeString(std::span<const uint8_t>(to)), RlpEncodeUint(1000000000000000000ULL), RlpEncodeString(""),
+                              RlpEncodeList({}), RlpEncodeUint(1), RlpEncodeString(std::span<const uint8_t>(r)),
+                              RlpEncodeString(std::span<const uint8_t>(s))});
+    };
+    const Binary tx = encodeTx();
+    constexpr int rounds = 1000000;
+    const double encode = BestSeconds([&] {
+        size_t total = 0;
+        for (int i = 0; i < rounds; ++i) {
+            total += encodeTx().size();
+        }
+        g_sink = total;
+    });
+    const double decode = BestSeconds([&] {
+        size_t total = 0;
+        for (int i = 0; i < rounds; ++i) {
+            total += RlpDecode(tx).items.size();
+        }
+        g_sink = total;
+    });
+    const Binary blob(size_t{64} << 20, 0xab);
+    Binary encodedBlob;
+    const double blobEncode = BestSeconds([&] { encodedBlob = RlpEncodeString(std::span<const uint8_t>(blob)); g_sink = encodedBlob.size(); });
+    const double blobDecode = BestSeconds([&] { g_sink = RlpDecode(encodedBlob).bytes.size(); });
+    std::printf("RLP  transaction (%zu bytes, 12 fields): encode %.0f ns, decode %.0f ns\n", tx.size(), encode / rounds * 1e9,
+                decode / rounds * 1e9);
+    std::printf("RLP  one 64 MiB string: encode %.2f GB/s, decode %.2f GB/s\n\n", ToGBps(blob.size(), blobEncode), ToGBps(blob.size(), blobDecode));
+}
+
 int main(int argc, char** argv) {
     size_t mib = 512;
     if (argc > 1) {
@@ -128,6 +164,8 @@ int main(int argc, char** argv) {
                 [](const Binary& d, unsigned t) { return EncodeBase32BinaryParallel(d, t); },
                 [](const std::string& s, unsigned t) { return DecodeBase32BinaryParallel(s, t); });
     std::printf("\n");
+
+    BenchRlp();
 
     BenchScheme("Base16", data,
                 [](const Binary& d) { return EncodeBase16Binary(d); },
