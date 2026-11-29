@@ -2,7 +2,7 @@
 
 All notable changes to base-encode-decode. The format follows Keep a Changelog; versions follow Semantic Versioning.
 
-## Unreleased
+## 1.2.0 - 2026-11-29
 
 ### Added
 
