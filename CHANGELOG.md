@@ -2,6 +2,13 @@
 
 All notable changes to base-encode-decode. The format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## 1.2.1 - 2026-12-01
+
+### Changed
+
+- `third_party/core` pinned to snicholls-core `v0.29.2`, the family's current version (no API change here; nothing in
+  the library needed changing).
+
 ## 1.2.0 - 2026-11-29
 
 ### Added
