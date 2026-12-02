@@ -92,8 +92,43 @@ static void BenchRlp() {
                               RlpEncodeList({}), RlpEncodeUint(1), RlpEncodeString(std::span<const uint8_t>(r)),
                               RlpEncodeString(std::span<const uint8_t>(s))});
     };
+    // The same twelve fields appended to one buffer: one allocation, not thirteen
+    const auto appendTx = [&](Binary& out) {
+        out.clear();
+        const size_t list = RlpBeginList(out);
+        RlpAppendUint(out, 1);
+        RlpAppendUint(out, 7);
+        RlpAppendUint(out, 1000000000);
+        RlpAppendUint(out, 20000000000ULL);
+        RlpAppendUint(out, 21000);
+        RlpAppendString(out, std::span<const uint8_t>(to));
+        RlpAppendUint(out, 1000000000000000000ULL);
+        RlpAppendString(out, std::span<const uint8_t>());
+        RlpEndList(out, RlpBeginList(out));
+        RlpAppendUint(out, 1);
+        RlpAppendString(out, std::span<const uint8_t>(r));
+        RlpAppendString(out, std::span<const uint8_t>(s));
+        RlpEndList(out, list);
+    };
     const Binary tx = encodeTx();
+    {
+        Binary same;
+        appendTx(same);
+        if (same != tx) {   // the fairness check: both forms write the same bytes
+            std::printf("RLP  the appended transaction is not the encoded one\n");
+            std::exit(1);
+        }
+    }
     constexpr int rounds = 1000000;
+    const double append = BestSeconds([&] {
+        size_t total = 0;
+        Binary out;
+        for (int i = 0; i < rounds; ++i) {
+            appendTx(out);
+            total += out.size();
+        }
+        g_sink = total;
+    });
     const double encode = BestSeconds([&] {
         size_t total = 0;
         for (int i = 0; i < rounds; ++i) {
@@ -112,8 +147,8 @@ static void BenchRlp() {
     Binary encodedBlob;
     const double blobEncode = BestSeconds([&] { encodedBlob = RlpEncodeString(std::span<const uint8_t>(blob)); g_sink = encodedBlob.size(); });
     const double blobDecode = BestSeconds([&] { g_sink = RlpDecode(encodedBlob).bytes.size(); });
-    std::printf("RLP  transaction (%zu bytes, 12 fields): encode %.0f ns, decode %.0f ns\n", tx.size(), encode / rounds * 1e9,
-                decode / rounds * 1e9);
+    std::printf("RLP  transaction (%zu bytes, 12 fields): encode %.0f ns, appended to one buffer %.0f ns, decode %.0f ns\n", tx.size(),
+                encode / rounds * 1e9, append / rounds * 1e9, decode / rounds * 1e9);
     std::printf("RLP  one 64 MiB string: encode %.2f GB/s, decode %.2f GB/s\n\n", ToGBps(blob.size(), blobEncode), ToGBps(blob.size(), blobDecode));
 }
 

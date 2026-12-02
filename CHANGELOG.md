@@ -2,6 +2,22 @@
 
 All notable changes to base-encode-decode. The format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## 1.3.0 - 2026-12-02
+
+### Added
+
+- RLP, appended to a buffer the caller owns: `RlpAppendString`, `RlpAppendUint`, `RlpAppendBigUint`, `RlpAppend`
+  (an `RlpItem`), and for lists either `RlpBeginList` / `RlpEndList` (the prefix is put in front of the items once
+  they are written) or `RlpAppendListHeader` with the sizes added up first (`RlpHeaderSize`, `RlpStringSize`,
+  `RlpUintSize`, `RlpBigUintSize`). A structure of many fields costs one allocation instead of one for each: the
+  benchmark's twelve-field transaction is the measure.
+
+### Changed
+
+- `RlpEncodeString`, `RlpEncodeUint`, `RlpEncodeBigUint`, `RlpEncodeList` and `RlpEncode` are written on the appending
+  functions and give the same bytes as before. `RlpEncode(RlpItem)` no longer builds a vector of encodings for each
+  list. An integer's and a length's bytes are held in a fixed array, not a vector.
+
 ## 1.2.1 - 2026-12-01
 
 ### Changed

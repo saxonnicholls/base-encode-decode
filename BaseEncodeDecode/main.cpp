@@ -270,6 +270,21 @@ void RlpDemo() {
                                              RlpEncodeList({})});                   // access list
     std::cout << "  unsigned transaction (" << unsignedTx.size() << " bytes): " << EncodeBase16Binary(unsignedTx) << std::endl;
 
+    // The same fields appended to one buffer: no allocation for each field, and the list's prefix put in front at the end
+    Binary appended;
+    const size_t list = RlpBeginList(appended);
+    RlpAppendUint(appended, 1);
+    RlpAppendUint(appended, 7);
+    RlpAppendUint(appended, 1000000000);
+    RlpAppendUint(appended, 20000000000ULL);
+    RlpAppendUint(appended, 21000);
+    RlpAppendString(appended, std::span<const uint8_t>(to));
+    RlpAppendUint(appended, 1000000000000000000ULL);
+    RlpAppendString(appended, std::span<const uint8_t>()); // data
+    RlpEndList(appended, RlpBeginList(appended));          // access list: an empty list
+    RlpEndList(appended, list);
+    std::cout << "  appended to one buffer: " << (appended == unsignedTx ? "the same bytes" : "DIFFERENT BYTES") << std::endl;
+
     // Decoding is strict: the same fields come back, and an encoding that is not the canonical one is refused
     const RlpItem fields = RlpDecode(unsignedTx);
     std::cout << "  decoded: " << fields.items.size() << " fields, nonce " << fields.items[1].AsUint() << ", gas " << fields.items[4].AsUint()

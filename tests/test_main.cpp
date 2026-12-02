@@ -154,6 +154,25 @@ constexpr bool RlpCompileTimeCheck() {
 }
 static_assert(RlpCompileTimeCheck());
 
+// Appending is constexpr too, and gives the bytes encoding gives: ["cat", "dog"], an integer, a list in a list
+constexpr bool RlpAppendCompileTimeCheck() {
+    Binary out;
+    const size_t pets = RlpBeginList(out);
+    RlpAppendString(out, std::span<const uint8_t>(std::array<uint8_t, 3>{'c', 'a', 't'}));
+    RlpAppendString(out, std::span<const uint8_t>(std::array<uint8_t, 3>{'d', 'o', 'g'}));
+    RlpEndList(out, pets);
+    Binary nested;
+    const size_t outer = RlpBeginList(nested);
+    RlpAppendUint(nested, 1024);
+    const size_t inner = RlpBeginList(nested);
+    RlpEndList(nested, inner);
+    RlpEndList(nested, outer);
+    return out == RlpEncodeList({RlpEncodeString("cat"), RlpEncodeString("dog")}) &&
+           nested == RlpEncodeList({RlpEncodeUint(1024), RlpEncodeList({})}) && RlpUintSize(0) == 1 && RlpUintSize(1024) == 3 &&
+           RlpHeaderSize(55) == 1 && RlpHeaderSize(56) == 2 && RlpHeaderSize(65536) == 4;
+}
+static_assert(RlpAppendCompileTimeCheck());
+
 // Object serialization round-trips a scalar at compile time
 constexpr bool ObjectCompileTimeCheck() {
     return DecodeBase64Object<uint32_t>(EncodeBase64Object<uint32_t>(0x1234ABCDu)) == 0x1234ABCDu;
@@ -778,6 +797,12 @@ static void TestRlp() {
     size_t validCount = 0;
     for (const Valid& v : valid) {
         const Binary expected = H(v.encoded);
+        Binary appended{0xee};   // after something already in the buffer, which must be left alone
+        RlpAppend(appended, v.value);
+        if (appended.size() != expected.size() + 1 || appended[0] != 0xee || !std::equal(expected.begin(), expected.end(), appended.begin() + 1)) {
+            std::printf("RLP vector %s failed when appended\n", v.name);
+            assert(false);
+        }
         if (RlpEncode(v.value) != expected || !(RlpDecode(expected) == v.value) || RlpEncode(RlpDecode(expected)) != expected) {
             std::printf("RLP vector %s failed\n", v.name);
             assert(false);
@@ -818,6 +843,39 @@ static void TestRlp() {
         std::vector<Binary> singles(n, Binary{0x01});
         const Binary list = RlpEncodeList(std::span<const Binary>(singles));
         assert(list.size() == n + header && RlpDecode(list).items.size() == n);
+        // appended: the string, its size told beforehand, and the list both ways (sizes first; begin and end)
+        Binary out{0x01, 0x02};
+        RlpAppendString(out, std::span<const uint8_t>(payload));
+        assert(RlpStringSize(std::span<const uint8_t>(payload)) == encoded.size() && RlpHeaderSize(n) == header);
+        assert(out.size() == 2 + encoded.size() && std::equal(encoded.begin(), encoded.end(), out.begin() + 2));
+        Binary sized;
+        RlpAppendListHeader(sized, n * RlpUintSize(1));
+        Binary ended{0x7f};
+        const size_t begin = RlpBeginList(ended);
+        for (size_t i = 0; i < n; ++i) {
+            RlpAppendUint(sized, 1);
+            RlpAppendUint(ended, 1);
+        }
+        RlpEndList(ended, begin);
+        assert(sized == list);
+        assert(ended.size() == 1 + list.size() && ended[0] == 0x7f && std::equal(list.begin(), list.end(), ended.begin() + 1));
+    }
+
+    // Appended integers and sizes agree with the encodings, at every length of integer
+    for (int bytes = 0; bytes <= 8; ++bytes) {
+        for (const uint64_t value : {bytes == 0 ? uint64_t{0} : uint64_t{1} << (8 * (bytes - 1)), bytes == 0 ? uint64_t{0} : (bytes == 8 ? ~uint64_t{0} : (uint64_t{1} << (8 * bytes)) - 1)}) {
+            Binary out;
+            RlpAppendUint(out, value);
+            assert(out == RlpEncodeUint(value) && RlpUintSize(value) == out.size() && RlpDecode(out).AsUint() == value);
+        }
+    }
+    {
+        const Binary wei = H("0000000000000000000000000000000000000000000000000de0b6b3a7640000");
+        Binary out;
+        RlpAppendBigUint(out, wei);
+        assert(out == H("880de0b6b3a7640000") && RlpBigUintSize(wei) == 9 && RlpBigUintSize(H("0000")) == 1 && RlpBigUintSize(H("")) == 1);
+        Binary empty;
+        assert(RlpThrows([&] { RlpEndList(empty, 1); }));   // a list that begins beyond the buffer
     }
 
     // Integers: no leading zero, zero is the empty string, and AsUint refuses what is not one

@@ -227,6 +227,16 @@ Binary payload = RlpEncodeList({RlpEncodeUint(1),                      // chain 
                                 RlpEncodeString(""),                   // data
                                 RlpEncodeList({})});                   // access list
 
+// Or append to one buffer: no allocation for each field. The list's prefix is put in front once its items are written
+Binary out;
+const size_t list = RlpBeginList(out);
+RlpAppendUint(out, 1);                        // chain id
+RlpAppendUint(out, 7);                        // nonce
+RlpAppendString(out, to);                     // 20 bytes
+RlpAppendBigUint(out, value32);               // a 256-bit value, big-endian
+RlpEndList(out, list);
+// (or add the sizes up first with RlpUintSize, RlpStringSize, RlpBigUintSize and write RlpAppendListHeader)
+
 // Or build a tree, which is also what decoding returns
 RlpItem item = RlpDecode(payload);            // throws std::invalid_argument unless canonical
 uint64_t nonce = item.items[1].AsUint();

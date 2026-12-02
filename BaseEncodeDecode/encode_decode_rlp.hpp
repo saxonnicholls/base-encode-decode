@@ -18,6 +18,10 @@
 //                                      RlpEncodeBigUint(value)});   // big-endian
 //
 //      RlpItem item = RlpDecode(payload);       // strict: throws on anything
+//
+//  Or written onto the end of one buffer, with no allocation for each field
+//  (see "Appending" below): RlpBeginList, RlpAppendUint, RlpAppendString,
+//  RlpAppendBigUint, RlpEndList.
 //      uint64_t nonce = item.items[1].AsUint(); // that is not canonical RLP
 //
 //  The whole of RLP is one rule applied recursively. An item is either a byte
@@ -68,6 +72,7 @@
 #ifndef encode_decode_rlp_hpp
 #define encode_decode_rlp_hpp
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -88,14 +93,21 @@ namespace snicholls {
     namespace detail {
 
         // The big-endian bytes of a length or an integer, with no leading zero:
-        // nothing at all for zero.
-        constexpr Binary RlpMinimalBigEndian(uint64_t value) {
-            Binary out;
-            for (int shift = 56; shift >= 0; shift -= 8) {
-                const auto byte = static_cast<uint8_t>(value >> shift);
-                if (byte != 0 || !out.empty()) {
-                    out.push_back(byte);
-                }
+        // nothing at all for zero. They are the last `count` bytes of `bytes`.
+        struct RlpMinimal {
+            std::array<uint8_t, 8> bytes{};
+            size_t count = 0;
+
+            constexpr std::span<const uint8_t> view() const { return std::span<const uint8_t>(bytes).subspan(8 - count); }
+        };
+
+        constexpr RlpMinimal RlpMinimalBigEndian(uint64_t value) {
+            RlpMinimal out;
+            for (size_t i = 0; i < 8; ++i) {
+                out.bytes[i] = static_cast<uint8_t>(value >> (56 - 8 * i));
+            }
+            while (out.count < 8 && (value >> (8 * out.count)) != 0) {
+                ++out.count;
             }
             return out;
         }
@@ -107,23 +119,122 @@ namespace snicholls {
                 out.push_back(static_cast<uint8_t>(shortBase + size));
                 return;
             }
-            const Binary length = RlpMinimalBigEndian(size);
-            out.push_back(static_cast<uint8_t>(shortBase + 55 + length.size()));
-            out.insert(out.end(), length.begin(), length.end());
+            const RlpMinimal length = RlpMinimalBigEndian(size);
+            out.push_back(static_cast<uint8_t>(shortBase + 55 + length.count));
+            const std::span<const uint8_t> bytes = length.view();
+            out.insert(out.end(), bytes.begin(), bytes.end());
+        }
+
+        // An integer's bytes with its leading zero bytes dropped.
+        constexpr std::span<const uint8_t> RlpWithoutLeadingZeros(std::span<const uint8_t> bigEndian) {
+            size_t skip = 0;
+            while (skip < bigEndian.size() && bigEndian[skip] == 0) {
+                ++skip;
+            }
+            return bigEndian.subspan(skip);
         }
 
     } // namespace detail
 
+    // ---- Appending ---------------------------------------------------------
+    //
+    // The same encodings written onto the end of a buffer the caller owns, so
+    // a structure of many fields costs one allocation and not one for each.
+    // A list's prefix carries its payload's length, which is known only once
+    // its items are: either add the sizes up first (the Rlp...Size functions)
+    // and write the prefix with RlpAppendListHeader, or write the items and
+    // let RlpEndList put the prefix in front of them.
+    //
+    //      Binary out;
+    //      const size_t list = RlpBeginList(out);
+    //      RlpAppendUint(out, 1);                    // chain id
+    //      RlpAppendUint(out, 7);                    // nonce
+    //      RlpAppendString(out, to);                 // 20 bytes
+    //      RlpAppendBigUint(out, value);             // big-endian
+    //      RlpEndList(out, list);
+
+    // The size of the prefix of a string or a list whose payload is `payload` bytes.
+    constexpr size_t RlpHeaderSize(size_t payload) {
+        return payload <= 55 ? 1 : 1 + detail::RlpMinimalBigEndian(payload).count;
+    }
+
+    // The size of a byte string's encoding.
+    constexpr size_t RlpStringSize(std::span<const uint8_t> bytes) {
+        return bytes.size() == 1 && bytes[0] < 0x80 ? 1 : RlpHeaderSize(bytes.size()) + bytes.size();
+    }
+
+    // The size of the encoding of an unsigned integer given as big-endian bytes.
+    constexpr size_t RlpBigUintSize(std::span<const uint8_t> bigEndian) {
+        return RlpStringSize(detail::RlpWithoutLeadingZeros(bigEndian));
+    }
+
+    // The size of an unsigned integer's encoding.
+    constexpr size_t RlpUintSize(uint64_t value) {
+        return RlpStringSize(detail::RlpMinimalBigEndian(value).view());
+    }
+
+    // Append the encoding of a byte string.
+    constexpr void RlpAppendString(Binary& out, std::span<const uint8_t> bytes) {
+        if (bytes.size() == 1 && bytes[0] < 0x80) {
+            out.push_back(bytes[0]);
+            return;
+        }
+        detail::RlpAppendHeader(out, 0x80, bytes.size());
+        out.insert(out.end(), bytes.begin(), bytes.end());
+    }
+
+    // Append the encoding of an unsigned integer given as big-endian bytes of
+    // any length: leading zero bytes are dropped first.
+    constexpr void RlpAppendBigUint(Binary& out, std::span<const uint8_t> bigEndian) {
+        RlpAppendString(out, detail::RlpWithoutLeadingZeros(bigEndian));
+    }
+
+    // Append the encoding of an unsigned integer.
+    constexpr void RlpAppendUint(Binary& out, uint64_t value) {
+        RlpAppendString(out, detail::RlpMinimalBigEndian(value).view());
+    }
+
+    // Append the prefix of a list whose items' encodings come to `payload`
+    // bytes; the caller appends exactly that many bytes of items after it.
+    constexpr void RlpAppendListHeader(Binary& out, size_t payload) {
+        detail::RlpAppendHeader(out, 0xc0, payload);
+    }
+
+    // Start a list whose length is not yet known: keep what this returns for
+    // RlpEndList, and append the items. Lists nest: begin and end in pairs.
+    constexpr size_t RlpBeginList(const Binary& out) {
+        return out.size();
+    }
+
+    // Finish the list begun at `begin`: its prefix goes in front of the items
+    // appended since. Throws std::invalid_argument if `begin` is beyond the
+    // end of the buffer.
+    constexpr void RlpEndList(Binary& out, size_t begin) {
+        if (begin > out.size()) {
+            throw std::invalid_argument("RlpEndList: the list begins beyond the end of the buffer");
+        }
+        const size_t payload = out.size() - begin;
+        if (payload <= 55) {
+            out.insert(out.begin() + static_cast<std::ptrdiff_t>(begin), static_cast<uint8_t>(0xc0 + payload));
+            return;
+        }
+        const detail::RlpMinimal length = detail::RlpMinimalBigEndian(payload);
+        std::array<uint8_t, 9> header{};
+        header[0] = static_cast<uint8_t>(0xc0 + 55 + length.count);
+        const std::span<const uint8_t> bytes = length.view();
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            header[1 + i] = bytes[i];
+        }
+        out.insert(out.begin() + static_cast<std::ptrdiff_t>(begin), header.begin(), header.begin() + static_cast<std::ptrdiff_t>(1 + length.count));
+    }
+
+    // ---- Encoding to a new buffer ------------------------------------------
+
     // The encoding of a byte string.
     constexpr Binary RlpEncodeString(std::span<const uint8_t> bytes) {
         Binary out;
-        if (bytes.size() == 1 && bytes[0] < 0x80) {
-            out.push_back(bytes[0]);
-            return out;
-        }
-        out.reserve(bytes.size() + 9);
-        detail::RlpAppendHeader(out, 0x80, bytes.size());
-        out.insert(out.end(), bytes.begin(), bytes.end());
+        out.reserve(RlpStringSize(bytes));
+        RlpAppendString(out, bytes);
         return out;
     }
 
@@ -141,17 +252,12 @@ namespace snicholls {
     // length (a 32-byte balance, say): leading zero bytes are dropped first,
     // so zero, however long, is the empty string.
     constexpr Binary RlpEncodeBigUint(std::span<const uint8_t> bigEndian) {
-        size_t skip = 0;
-        while (skip < bigEndian.size() && bigEndian[skip] == 0) {
-            ++skip;
-        }
-        return RlpEncodeString(bigEndian.subspan(skip));
+        return RlpEncodeString(detail::RlpWithoutLeadingZeros(bigEndian));
     }
 
     // The encoding of an unsigned integer.
     constexpr Binary RlpEncodeUint(uint64_t value) {
-        const Binary bytes = detail::RlpMinimalBigEndian(value);
-        return RlpEncodeString(std::span<const uint8_t>(bytes));
+        return RlpEncodeString(detail::RlpMinimalBigEndian(value).view());
     }
 
     // The encoding of a list, from the encodings of its items in order.
@@ -161,8 +267,8 @@ namespace snicholls {
             payload += item.size();
         }
         Binary out;
-        out.reserve(payload + 9);
-        detail::RlpAppendHeader(out, 0xc0, payload);
+        out.reserve(RlpHeaderSize(payload) + payload);
+        RlpAppendListHeader(out, payload);
         for (const Binary& item : encodedItems) {
             out.insert(out.end(), item.begin(), item.end());
         }
@@ -197,7 +303,9 @@ namespace snicholls {
         // zero as the empty string.
         static constexpr RlpItem Uint(uint64_t value) {
             RlpItem item;
-            item.bytes = detail::RlpMinimalBigEndian(value);
+            const detail::RlpMinimal minimal = detail::RlpMinimalBigEndian(value);
+            const std::span<const uint8_t> bytes = minimal.view();
+            item.bytes.assign(bytes.begin(), bytes.end());
             return item;
         }
 
@@ -240,16 +348,23 @@ namespace snicholls {
     };
 
     // The encoding of a value.
-    constexpr Binary RlpEncode(const RlpItem& item) {
+    // Append the encoding of an item, lists within lists included.
+    constexpr void RlpAppend(Binary& out, const RlpItem& item) {
         if (!item.isList) {
-            return RlpEncodeString(std::span<const uint8_t>(item.bytes));
+            RlpAppendString(out, std::span<const uint8_t>(item.bytes));
+            return;
         }
-        std::vector<Binary> encoded;
-        encoded.reserve(item.items.size());
+        const size_t list = RlpBeginList(out);
         for (const RlpItem& child : item.items) {
-            encoded.push_back(RlpEncode(child));
+            RlpAppend(out, child);
         }
-        return RlpEncodeList(std::span<const Binary>(encoded));
+        RlpEndList(out, list);
+    }
+
+    constexpr Binary RlpEncode(const RlpItem& item) {
+        Binary out;
+        RlpAppend(out, item);
+        return out;
     }
 
     namespace detail {
